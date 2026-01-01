@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>聊天应用 - 登录/注册</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div class="container">
+        <div class="auth-container">
+            <h1>欢迎来到聊天室</h1>
+            
+            <div class="tabs">
+                <button class="tab-btn active" onclick="switchTab('login')">登录</button>
+                <button class="tab-btn" onclick="switchTab('register')">注册</button>
+            </div>
+
+            <div id="login-form" class="form active">
+                <div class="form-group">
+                    <input type="text" id="login-username" placeholder="用户名" required>
+                </div>
+                <div class="form-group">
+                    <input type="password" id="login-password" placeholder="密码" required>
+                </div>
+                <button onclick="login()" class="btn btn-primary">登录</button>
+                <div id="login-error" class="error-message"></div>
+            </div>
+
+            <div id="register-form" class="form">
+                <div class="form-group">
+                    <input type="text" id="register-username" placeholder="用户名 (3-50字符)" required>
+                </div>
+                <div class="form-group">
+                    <input type="email" id="register-email" placeholder="邮箱 (可选)">
+                </div>
+                <div class="form-group">
+                    <input type="password" id="register-password" placeholder="密码 (最少6位)" required>
+                </div>
+                <div class="form-group">
+                    <input type="password" id="register-confirm" placeholder="确认密码" required>
+                </div>
+                <button onclick="register()" class="btn btn-primary">注册</button>
+                <div id="register-error" class="error-message"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let currentUser = null;
+
+        function switchTab(tabName) {
+            document.querySelectorAll('.form').forEach(form => {
+                form.classList.remove('active');
+            });
+            document.querySelectorAll('.tab-btn').forEach(btn => {
+                btn.classList.remove('active');
+            });
+
+            document.getElementById(`${tabName}-form`).classList.add('active');
+            document.querySelector(`.tab-btn[onclick="switchTab('${tabName}')"]`).classList.add('active');
+        }
+
+        async function login() {
+            const username = document.getElementById('login-username').value;
+            const password = document.getElementById('login-password').value;
+            const errorDiv = document.getElementById('login-error');
+
+            if (!username || !password) {
+                errorDiv.textContent = '请输入用户名和密码';
+                return;
+            }
+
+            try {
+                const response = await fetch('/api/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username, password })
+                });
+
+                const data = await response.json();
+
+                if (response.ok) {
+                    currentUser = data;
+                    localStorage.setItem('user', JSON.stringify(data));
+                    window.location.href = '/chat.html';
+                } else {
+                    errorDiv.textContent = data.error || '登录失败';
+                }
+            } catch (error) {
+                errorDiv.textContent = '网络错误，请稍后再试';
+            }
+        }
+
+        async function register() {
+            const username = document.getElementById('register-username').value;
+            const email = document.getElementById('register-email').value;
+            const password = document.getElementById('register-password').value;
+            const confirm = document.getElementById('register-confirm').value;
+            const errorDiv = document.getElementById('register-error');
+
+            if (!username || !password) {
+                errorDiv.textContent = '请输入用户名和密码';
+                return;
+            }
+
+            if (password.length < 6) {
+                errorDiv.textContent = '密码至少需要6位';
+                return;
+            }
+
+            if (password !== confirm) {
+                errorDiv.textContent = '两次输入的密码不一致';
+                return;
+            }
+
+            try {
+                const response = await fetch('/api/register', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username, email, password })
+                });
+
+                const data = await response.json();
+
+                if (response.ok) {
+                    alert('注册成功！请登录');
+                    switchTab('login');
+                    document.getElementById('login-username').value = username;
+                    errorDiv.textContent = '';
+                } else {
+                    errorDiv.textContent = data.error || '注册失败';
+                }
+            } catch (error) {
+                errorDiv.textContent = '网络错误，请稍后再试';
+            }
+        }
+
+        // 检查是否已登录
+        window.addEventListener('DOMContentLoaded', () => {
+            const user = localStorage.getItem('user');
+            if (user) {
+                window.location.href = '/chat.html';
+            }
+        });
+    </script>
+</body>
+</html>

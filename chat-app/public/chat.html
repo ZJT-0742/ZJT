@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>聊天室</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="/socket.io/socket.io.js"></script>
+</head>
+<body>
+    <div class="chat-container">
+        <!-- 侧边栏：好友列表 -->
+        <div class="sidebar">
+            <div class="user-info">
+                <h3 id="current-username">用户</h3>
+                <button onclick="logout()" class="btn btn-secondary">退出</button>
+            </div>
+
+            <div class="friend-search">
+                <input type="text" id="search-input" placeholder="搜索用户...">
+                <button onclick="searchUsers()" class="btn btn-small">搜索</button>
+            </div>
+
+            <div class="search-results" id="search-results"></div>
+
+            <div class="friends-list">
+                <h4>好友列表</h4>
+                <div id="friends-list"></div>
+            </div>
+        </div>
+
+        <!-- 主聊天区域 -->
+        <div class="main-chat">
+            <div class="chat-header">
+                <h3 id="chat-with">选择聊天对象</h3>
+                <div id="typing-indicator"></div>
+            </div>
+
+            <div class="messages-container" id="messages-container">
+                <!-- 消息会动态添加到这里 -->
+            </div>
+
+            <div class="message-input-container" id="message-input-container" style="display: none;">
+                <textarea 
+                    id="message-input" 
+                    placeholder="输入消息..." 
+                    rows="3"
+                    oninput="handleTyping()"
+                ></textarea>
+                <button onclick="sendMessage()" class="btn btn-primary">发送</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let socket;
+        let currentUser;
+        let currentChatFriend = null;
+        let typingTimeout;
+
+        // 初始化
+        window.addEventListener('DOMContentLoaded', () => {
+            const userData = localStorage.getItem('user');
+            if (!userData) {
+                window.location.href = '/';
+                return;
+            }
+
+            currentUser = JSON.parse(userData);
+            document.getElementById('current-username').textContent = currentUser.username;
+
+            initSocket();
+            loadFriends();
+        });
+
+        // 初始化Socket连接
+        function initSocket() {
+            socket = io();
+            
+            socket.on('connect', () => {
+                socket.emit('login', currentUser.userId);
+            });
+
+            // 接收私聊消息
+            socket.on('private_message', (message) => {
+                if (currentChatFriend && message.sender_id === currentChatFriend.id) {
+                    addMessageToChat(message, false);
+                    markMessageAsRead(message.id);
+                }
+                // 更新好友列表的未读消息计数
+                loadFriends();
+            });
+
+            // 消息发送成功确认
+            socket.on('message_sent', (message) => {
+                console.log('消息发送成功:', message);
+            });
+
+            // 好友上线通知
+            socket.on('friend_online', (data) => {
+                updateFriendStatus(data.userId, true);
+            });
+
+            // 好友离线通知
+            socket.on('friend_offline', (data) => {
+                updateFriendStatus(data.userId, false);
+            });
+
+            // 正在输入提示
+            socket.on('typing', (data) => {
+                if (currentChatFriend && data.from === currentChatFriend.id) {
+                    const indicator = document.getElementById('typing-indicator');
+                    indicator.textContent = data.isTyping ? '对方正在输入...' : '';
+                }
+            });
+
+            socket.on('error', (error) => {
+                console.error('Socket错误:', error);
+                alert(error.message);
+            });
+        }
+
+        // 加载好友列表
+        async function loadFriends() {
+            try {
+                const response = await fetch('/api/friends');
+                if (!response.ok) throw new Error('加载失败');
+                
+                const friends = await response.json();
+                renderFriendsList(friends);
+            } catch (error) {
+                console.error('加载好友列表错误:', error);
+            }
+        }
+
+        // 渲染好友列表
+        function renderFriendsList(friends) {
+            const container = document.getElementById('friends-list');
+            container.innerHTML = '';
+
+            friends.forEach(friend => {
+                const friendElement = document.createElement('div');
+                friendElement.className = 'friend-item';
+                friendElement.innerHTML = `
+                    <div class="friend-info">
+                        <span class="friend-name">${friend.username}</span>
+                        <span class="status-indicator ${friend.is_online ? 'online' : 'offline'}"></span>
+                    </div>
+                    ${friend.unread_count > 0 ? 
+                        `<span class="unread-count">${friend.unread_count}</span>` : ''}
+                `;
+
+                friendElement.addEventListener('click', () => selectFriend(friend));
+                container.appendChild(friendElement);
+            });
+        }
+
+        // 搜索用户
+        async function searchUsers() {
+            const query = document.getElementById('search-input').value;
+            if (query.length < 2) {
+                alert('请输入至少2个字符');
+                return;
+            }
+
+            try {
+                const response = await fetch(`/api/users/search?query=${encodeURIComponent(query)}`);
+                if (!response.ok) throw new Error('搜索失败');
+                
+                const users = await response.json();
+                renderSearchResults(users);
+            } catch (error) {
+                console.error('搜索用户错误:', error);
+            }
+        }
+
+        // 渲染搜索结果
+        function renderSearchResults(users) {
+            const container = document.getElementById('search-results');
+            container.innerHTML = '<h4>搜索结果</h4>';
+
+            if (users.length === 0) {
+                container.innerHTML += '<p>未找到用户</p>';
+                return;
+            }
+
+            users.forEach(user => {
+                const userElement = document.createElement('div');
+                userElement.className = 'search-result-item';
+                userElement.innerHTML = `
+                    <span>${user.username}</span>
+                    <button onclick="addFriend(${user.id})" class="btn btn-small">添加好友</button>
+                `;
+                container.appendChild(userElement);
+            });
+        }
+
+        // 添加好友
+        async function addFriend(friendId) {
+            try {
+                const response = await fetch('/api/friends/add', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ friendId })
+                });
+
+                const data = await response.json();
+
+                if (response.ok) {
+                    alert('好友添加成功');
+                    loadFriends();
+                    document.getElementById('search-results').innerHTML = '';
+                    document.getElementById('search-input').value = '';
+                } else {
+                    alert(data.error || '添加失败');
+                }
+            } catch (error) {
+                console.error('添加好友错误:', error);
+                alert('网络错误');
+            }
+        }
+
+        // 选择聊天好友
+        async function selectFriend(friend) {
+            currentChatFriend = friend;
+            
+            // 更新UI
+            document.getElementById('chat-with').textContent = `与 ${friend.username} 聊天`;
+            document.getElementById('message-input-container').style.display = 'block';
+            
+            // 加载聊天记录
+            await loadChatHistory(friend.id);
+            
+            // 高亮选中的好友
+            document.querySelectorAll('.friend-item').forEach(item => {
+                item.classList.remove('active');
+            });
+            event.currentTarget.classList.add('active');
+        }
+
+        // 加载聊天记录
+        async function loadChatHistory(friendId) {
+            try {
+                const response = await fetch(`/api/messages?friendId=${friendId}&limit=100`);
+                if (!response.ok) throw new Error('加载失败');
+                
+                const messages = await response.json();
+                renderChatHistory(messages);
+            } catch (error) {
+                console.error('加载聊天记录错误:', error);
+            }
+        }
+
+        // 渲染聊天记录
+        function renderChatHistory(messages) {
+            const container = document.getElementById('messages-container');
+            container.innerHTML = '';
+
+            messages.forEach(message => {
+                const isOwnMessage = message.sender_id === currentUser.userId;
+                addMessageToChat(message, isOwnMessage);
+            });
+
+            // 滚动到底部
+            container.scrollTop = container.scrollHeight;
+        }
+
+        // 添加消息到聊天窗口
+        function addMessageToChat(message, isOwnMessage) {
+            const container = document.getElementById('messages-container');
+            const messageElement = document.createElement('div');
+            messageElement.className = `message ${isOwnMessage ? 'own-message' : 'friend-message'}`;
+            
+            const time = new Date(message.created_at).toLocaleTimeString([], { 
+                hour: '2-digit', 
+                minute: '2-digit' 
+            });
+            
+            messageElement.innerHTML = `
+                <div class="message-content">${escapeHtml(message.message)}</div>
+                <div class="message-time">${time}</div>
+            `;
+            
+            container.appendChild(messageElement);
+            container.scrollTop = container.scrollHeight;
+        }
+
+        // 发送消息
+        function sendMessage() {
+            const input = document.getElementById('message-input');
+            const message = input.value.trim();
+            
+            if (!message || !currentChatFriend) return;
+
+            // 通过Socket发送消息
+            socket.emit('private_message', {
+                to: currentChatFriend.id,
+                message: message
+            });
+
+            // 清空输入框
+            input.value = '';
+            
+            // 停止"正在输入"状态
+            clearTimeout(typingTimeout);
+            socket.emit('typing', {
+                to: currentChatFriend.id,
+                isTyping: false
+            });
+        }
+
+        // 处理正在输入状态
+        function handleTyping() {
+            if (!currentChatFriend) return;
+
+            clearTimeout(typingTimeout);
+            
+            // 通知对方正在输入
+            socket.emit('typing', {
+                to: currentChatFriend.id,
+                isTyping: true
+            });
+
+            // 3秒后停止输入状态
+            typingTimeout = setTimeout(() => {
+                socket.emit('typing', {
+                    to: currentChatFriend.id,
+                    isTyping: false
+                });
+            }, 3000);
+        }
+
+        // 标记消息为已读
+        async function markMessageAsRead(messageId) {
+            try {
+                await fetch(`/api/messages/read/${messageId}`, {
+                    method: 'PUT'
+                });
+            } catch (error) {
+                console.error('标记已读错误:', error);
+            }
+        }
+
+        // 更新好友状态
+        function updateFriendStatus(userId, isOnline) {
+            const friendItems = document.querySelectorAll('.friend-item');
+            friendItems.forEach(item => {
+                const friendId = item.getAttribute('data-id');
+                if (friendId === userId.toString()) {
+                    const indicator = item.querySelector('.status-indicator');
+                    indicator.className = `status-indicator ${isOnline ? 'online' : 'offline'}`;
+                }
+            });
+        }
+
+        // 退出登录
+        async function logout() {
+            try {
+                await fetch('/api/logout', { method: 'POST' });
+            } catch (error) {
+                console.error('退出错误:', error);
+            }
+            
+            localStorage.removeItem('user');
+            window.location.href = '/';
+        }
+
+        // HTML转义
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        // 快捷键支持
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && e.ctrlKey) {
+                sendMessage();
+            }
+        });
+    </script>
+</body>
+</html>
